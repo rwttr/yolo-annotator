@@ -110,6 +110,9 @@ The top bar, left to right: the dataset-pane toggle | **Open · Save · Export**
 The two side panes can be hidden for more image space: the toggle buttons at either end of the top bar, or **[** (dataset pane) and **]** (tools pane). The app remembers your choice.
 **About** is under **Help** in the right panel.
 
+**Right-click on empty space** in the image (not on a shape, and not while drawing or using
+Magic) opens a menu of the tools: Select, Points, Box, Polygon, Polyline and Magic.
+
 Mouse wheel zooms around the cursor. Middle-drag or Space+drag pans; in Select mode
 you can also drag an empty area to pan. Keys 1–9 pick the class (and recolor the
 selected shape). Ctrl+S saves, F fits the image to the window.

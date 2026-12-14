@@ -287,6 +287,10 @@ pub struct App {
     /// the dataset pane (left) / tools pane (right) are shown; remembered by the app
     show_left: bool,
     show_right: bool,
+    /// right-click menu of tools, open at this screen position
+    tool_menu: Option<Pos2>,
+    /// the press that closed the tool menu: its click must not reach the image
+    swallow_click: bool,
     ctx: egui::Context,
 }
 
@@ -377,6 +381,8 @@ impl App {
             renaming: false,
             show_left: cc.storage.and_then(|s| eframe::get_value(s, "show_left")).unwrap_or(true),
             show_right: cc.storage.and_then(|s| eframe::get_value(s, "show_right")).unwrap_or(true),
+            tool_menu: None,
+            swallow_click: false,
             ctx: cc.egui_ctx.clone(),
         };
         if lab && !app.user.is_empty() {
@@ -1838,7 +1844,9 @@ impl App {
             }
         }
         if esc {
-            if !self.drawing.is_empty() {
+            if self.tool_menu.take().is_some() {
+                // just closes the tool menu
+            } else if !self.drawing.is_empty() {
                 self.drawing.clear();
             } else if matches!(self.drag, Drag::NewBox { .. }) {
                 self.drag = Drag::None;
@@ -1933,12 +1941,21 @@ impl App {
         self.cursor_img = hover.map(to_i);
         let pos_img = latest.map(to_i);
 
-        let started = resp.drag_started_by(PointerButton::Primary) && !space;
+        // a press on the image while the tool menu is open only closes the menu
+        if self.tool_menu.is_some() && resp.hovered() && ui.input(|i| i.pointer.any_pressed()) {
+            self.tool_menu = None;
+            self.swallow_click = true;
+        }
+        let live = !self.swallow_click;
+        if self.swallow_click && !ui.input(|i| i.pointer.any_down()) {
+            self.swallow_click = false; // released: from the next frame on, clicks count again
+        }
+        let started = live && resp.drag_started_by(PointerButton::Primary) && !space;
         let dragging = resp.dragged_by(PointerButton::Primary) && !space;
         let stopped = resp.drag_stopped_by(PointerButton::Primary);
-        let clicked = resp.clicked_by(PointerButton::Primary);
-        let dbl = resp.double_clicked();
-        let rclick = resp.secondary_clicked();
+        let clicked = live && resp.clicked_by(PointerButton::Primary);
+        let dbl = live && resp.double_clicked();
+        let mut rclick = live && resp.secondary_clicked();
 
         // ---- drags (all tools): edit a shape, draw a new box, or pan
         if started && self.drawing.is_empty() {
@@ -2021,6 +2038,17 @@ impl App {
                 .map(|x| x.0)
                 .or_else(|| app.hit_shape(p, tol))
         };
+
+        // right-click on empty space (not on a shape, nothing being drawn): the tool menu
+        if rclick && self.drawing.is_empty() && self.magic.is_empty() && matches!(self.drag, Drag::None) {
+            let on_shape = pos_img.is_some_and(|p| {
+                pick(self, p).is_some() || (self.tool == Tool::Points && self.find_point_hover(p, tol).is_some())
+            });
+            if !on_shape {
+                self.tool_menu = latest;
+                rclick = false;
+            }
+        }
 
         // ---- clicks (per tool)
         match self.tool {
@@ -2998,7 +3026,7 @@ impl App {
                         }
                         ui.label(
                             "Mouse\n\
-                             • Wheel: zoom   • Middle-drag / Space+drag: pan\n\
+                             • Wheel: zoom   • Middle-drag / Space+drag: pan   • Right-click empty space: tool menu\n\
                              • Box: drag a rectangle\n\
                              • Polygon: click points, click the first point (or double/right-click) to close\n\
                              • Polyline: click points, double/right-click to finish\n\
@@ -3014,6 +3042,47 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// Right-click menu on empty image space: choose a tool.
+    fn tool_menu_popup(&mut self, ctx: &egui::Context) {
+        let Some(pos) = self.tool_menu else { return };
+        let mut chosen = None;
+        let area = egui::Area::new(egui::Id::new("tool_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Tool").weak());
+                    ui.vertical(|ui| {
+                        for (t, label, key) in [
+                            (Tool::Select, "Select", "V"),
+                            (Tool::Points, "Points", "E"),
+                            (Tool::BBox, "Box", "B"),
+                            (Tool::Polygon, "Polygon", "P"),
+                            (Tool::Polyline, "Polyline", "L"),
+                            (Tool::Magic, "Magic", "M"),
+                        ] {
+                            if tool_button(ui, self.tool == t, t, label, key).clicked() {
+                                chosen = Some(t);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(t) = chosen {
+            self.set_tool(t);
+            self.tool_menu = None;
+        } else {
+            // a press anywhere else (side panes, top bar) closes it too
+            let outside = ctx.input(|i| {
+                i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p))
+            });
+            if outside {
+                self.tool_menu = None;
+            }
+        }
     }
 
     fn video_panel(&mut self, ui: &mut egui::Ui) {
@@ -4041,6 +4110,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show(ctx, |ui| self.canvas(ui));
+        self.tool_menu_popup(ctx);
         self.export_window(ctx);
         self.about_window(ctx);
         self.lab_windows(ctx);
